@@ -105,20 +105,22 @@
           <button type="button" id="emptyNew" class="text-btn on-light">白紙のスライド</button>
         </div>
         <ul class="hints">
-          <li>既存の文字をクリックしてドラッグすると、その場から移動できます。</li>
-          <li>ダブルクリックで書き換え。図形ツールはドラッグで描けます。</li>
+          <li>既存の文字は、ドラッグしても書体のまま移動できます。</li>
+          <li>ダブルクリックで書き換えます。そのときだけ書体が置き換わります。</li>
           <li>書き出すと、動かしていない文字は元のPDFのまま残ります。</li>
         </ul>
       </section>
       <div id="viewport" class="viewport" hidden>
         <div id="world" class="world">
           <div id="page" class="page">
-            <img id="pageBg" class="page-bg" alt="" draggable="false">
-            <div id="covers"></div>
-            <div id="natives"></div>
-            <div id="objects"></div>
-            <div id="guides"></div>
-            <div id="draft" class="draft" hidden></div>
+            <canvas id="pageBg" class="page-bg"></canvas>
+            <div id="overlay" class="overlay">
+              <div id="covers"></div>
+              <div id="natives"></div>
+              <div id="objects"></div>
+              <div id="guides"></div>
+              <div id="draft" class="draft" hidden></div>
+            </div>
           </div>
         </div>
       </div>
@@ -155,7 +157,7 @@
       <div class="help-grid">
         <section>
           <h3>文字</h3>
-          <p>選択ツールで元の文字をクリックすると、その行をつかめます。ドラッグで移動、ダブルクリックで書き換えです。動かしていない文字は、書き出し時も元のPDFの文字のままです。</p>
+          <p>選択ツールで元の文字をドラッグすると、字形を保ったまま移動できます。書き換えはダブルクリックです。そのときだけ書体が置き換わります。動かしていない文字は、書き出し時も元のPDFの文字のままです。</p>
           <h3>描く</h3>
           <p>文字・四角・楕円・線は、ページ上をドラッグして作ります。画像はファイルを選ぶか、コピーした画像を貼り付けます。</p>
         </section>
