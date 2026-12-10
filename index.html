@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Folio — PDFをスライドのように編集</title>
+  <meta name="description" content="PDFの文字を動かし、文章・図形・画像を足せるブラウザアプリ。ビルド不要で GitHub Pages から開けます。">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@1,9..144,560;1,9..144,640&family=IBM+Plex+Sans+JP:wght@400;500;600&family=Noto+Sans+JP:wght@400;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body data-tool="select">
+  <div class="app">
+    <header class="top">
+      <div class="brand">
+        <span class="mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" width="28" height="28">
+            <rect width="32" height="32" rx="7" fill="#d85a2a"/>
+            <rect x="7" y="6" width="18" height="20" rx="2" fill="#fffdf8"/>
+            <path d="M11 12h10M11 16h7M11 20h8" stroke="#241f1b" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+        </span>
+        <div class="brand-text">
+          <div class="word">Folio</div>
+          <input id="docName" class="doc-name" type="text" value="無題" aria-label="文書名" spellcheck="false" disabled>
+        </div>
+      </div>
+
+      <div class="top-cluster">
+        <button type="button" id="undo" class="icon-btn" title="元に戻す (Ctrl+Z)" disabled aria-label="元に戻す">
+          <svg viewBox="0 0 24 24" width="18" height="18"><path d="M8 8H4V4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 8a8 8 0 1 1-1.2 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        </button>
+        <button type="button" id="redo" class="icon-btn" title="やり直す (Ctrl+Shift+Z)" disabled aria-label="やり直す">
+          <svg viewBox="0 0 24 24" width="18" height="18"><path d="M16 8h4V4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M20 8a8 8 0 1 0 1.2 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        </button>
+        <span class="vdiv"></span>
+        <button type="button" id="zoomOut" class="icon-btn" title="縮小" aria-label="縮小">−</button>
+        <input id="zoomRange" type="range" min="10" max="300" value="100" aria-label="ズーム">
+        <button type="button" id="zoomIn" class="icon-btn" title="拡大" aria-label="拡大">+</button>
+        <button type="button" id="zoomFit" class="text-btn" title="ページに合わせる">合わせる</button>
+        <span id="zoomLabel" class="zoom-label">100%</span>
+      </div>
+
+      <div class="top-actions">
+        <div class="menu">
+          <button type="button" id="btnNew" class="text-btn">新規</button>
+          <div id="newMenu" class="menu-pop" hidden>
+            <button type="button" data-new="slide">スライド（16:9）</button>
+            <button type="button" data-new="a4">A4 縦</button>
+            <button type="button" data-new="sample">サンプルを開く</button>
+          </div>
+        </div>
+        <button type="button" id="btnOpen" class="text-btn">PDFを開く</button>
+        <button type="button" id="btnExport" class="primary" disabled>書き出す</button>
+        <button type="button" id="btnHelp" class="icon-btn help-btn" title="操作説明" aria-label="操作説明">?</button>
+      </div>
+    </header>
+
+    <nav class="tools" aria-label="ツール">
+      <button type="button" class="tool active" data-tool="select" title="選択 (V)">
+        <svg viewBox="0 0 24 24" width="22" height="22"><path d="M5 3.5l6.2 16.2 2.2-6.3 6.3-2.2L5 3.5z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+        <span>選択</span>
+      </button>
+      <button type="button" class="tool" data-tool="text" title="テキスト (T)">
+        <svg viewBox="0 0 24 24" width="22" height="22"><path d="M5 6h14M12 6v13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M8 19h8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+        <span>文字</span>
+      </button>
+      <button type="button" class="tool" data-tool="rect" title="四角 (R)">
+        <svg viewBox="0 0 24 24" width="22" height="22"><rect x="4" y="5" width="16" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/></svg>
+        <span>四角</span>
+      </button>
+      <button type="button" class="tool" data-tool="ellipse" title="楕円 (O)">
+        <svg viewBox="0 0 24 24" width="22" height="22"><ellipse cx="12" cy="12" rx="8" ry="6.5" fill="none" stroke="currentColor" stroke-width="1.7"/></svg>
+        <span>楕円</span>
+      </button>
+      <button type="button" class="tool" data-tool="line" title="直線 (L)">
+        <svg viewBox="0 0 24 24" width="22" height="22"><path d="M5 18L19 6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+        <span>線</span>
+      </button>
+      <button type="button" class="tool" data-tool="image" title="画像 (I)">
+        <svg viewBox="0 0 24 24" width="22" height="22"><rect x="3.5" y="5" width="17" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="9" cy="10" r="1.4" fill="currentColor"/><path d="M4 16.5l4.2-3.2 3 2.4 3.2-2.6L20 16.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+        <span>画像</span>
+      </button>
+    </nav>
+
+    <aside class="pages">
+      <div class="pages-head">
+        <span>ページ</span>
+        <span id="pageCount" class="muted">0</span>
+      </div>
+      <div id="thumbs" class="thumbs"></div>
+      <button type="button" id="addPage" class="add-page" disabled>ページを追加</button>
+    </aside>
+
+    <main class="stage">
+      <section id="empty" class="empty">
+        <p class="eyebrow">PDF editor</p>
+        <h1>紙面を、スライドのように。</h1>
+        <p class="lede">PDFを開くと、元の文字をつかんで動かせます。文章の追記、四角や楕円や線、画像の添付も、この画面だけで完結します。サーバには何も送りません。</p>
+        <div class="empty-actions">
+          <button type="button" id="emptySample" class="primary">サンプルを開く</button>
+          <button type="button" id="emptyOpen" class="text-btn on-light">PDFを開く</button>
+          <button type="button" id="emptyNew" class="text-btn on-light">白紙のスライド</button>
+        </div>
+        <ul class="hints">
+          <li>既存の文字をクリックしてドラッグすると、その場から移動できます。</li>
+          <li>ダブルクリックで書き換え。図形ツールはドラッグで描けます。</li>
+          <li>書き出すと、動かしていない文字は元のPDFのまま残ります。</li>
+        </ul>
+      </section>
+      <div id="viewport" class="viewport" hidden>
+        <div id="world" class="world">
+          <div id="page" class="page">
+            <img id="pageBg" class="page-bg" alt="" draggable="false">
+            <div id="covers"></div>
+            <div id="natives"></div>
+            <div id="objects"></div>
+            <div id="guides"></div>
+            <div id="draft" class="draft" hidden></div>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <aside id="props" class="props" aria-label="プロパティ"></aside>
+    <footer id="status" class="status"></footer>
+  </div>
+
+  <input id="file" type="file" accept="application/pdf,.pdf" hidden>
+  <input id="imageFile" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+
+  <div id="dropveil" class="dropveil" hidden>
+    <div>
+      <strong>ドロップして開く</strong>
+      <p>PDF、または貼り付ける画像</p>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" hidden role="status"></div>
+  <div id="loading" class="loading" hidden>
+    <div class="loading-card">
+      <span class="spinner"></span>
+      <p id="loadingText">読み込んでいます</p>
+    </div>
+  </div>
+
+  <div id="modal" class="modal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="helpTitle">
+      <div class="modal-head">
+        <h2 id="helpTitle">操作</h2>
+        <button type="button" id="closeHelp" class="icon-btn" aria-label="閉じる">×</button>
+      </div>
+      <div class="help-grid">
+        <section>
+          <h3>文字</h3>
+          <p>選択ツールで元の文字をクリックすると、その行をつかめます。ドラッグで移動、ダブルクリックで書き換えです。動かしていない文字は、書き出し時も元のPDFの文字のままです。</p>
+          <h3>描く</h3>
+          <p>文字・四角・楕円・線は、ページ上をドラッグして作ります。画像はファイルを選ぶか、コピーした画像を貼り付けます。</p>
+        </section>
+        <section>
+          <h3>ショートカット</h3>
+          <ul class="keys">
+            <li><kbd>V</kbd> 選択</li>
+            <li><kbd>T</kbd> 文字</li>
+            <li><kbd>R</kbd> 四角</li>
+            <li><kbd>O</kbd> 楕円</li>
+            <li><kbd>L</kbd> 線</li>
+            <li><kbd>I</kbd> 画像</li>
+            <li><kbd>Delete</kbd> 削除</li>
+            <li><kbd>Ctrl</kbd>+<kbd>D</kbd> 複製</li>
+            <li><kbd>Ctrl</kbd>+<kbd>Z</kbd> 元に戻す</li>
+            <li><kbd>Ctrl</kbd>+<kbd>S</kbd> 書き出す</li>
+            <li><kbd>Space</kbd> 押しながらドラッグで移動</li>
+            <li><kbd>Ctrl</kbd>+ホイール ズーム</li>
+          </ul>
+        </section>
+      </div>
+      <p class="help-note">スキャンしたPDFには文字情報がないため、元の文字は動かせません。上に文字や図を足すことはできます。パスワード付きPDFには対応していません。</p>
+    </div>
+  </div>
+
+  <script src="vendor/pdf.min.js"></script>
+  <script src="vendor/pdf-lib.min.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
