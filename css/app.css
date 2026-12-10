@@ -286,7 +286,6 @@ button:disabled { cursor: not-allowed; opacity: 0.45; }
   position: absolute;
   left: 0;
   top: 0;
-  transform-origin: top left;
   background: var(--paper);
   box-shadow: var(--shadow);
   --z: 1;
@@ -299,6 +298,14 @@ button:disabled { cursor: not-allowed; opacity: 0.45; }
   height: 100%;
   pointer-events: none;
   user-select: none;
+}
+.overlay {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: top left;
+  pointer-events: none;
+  --z: 1;
 }
 #covers, #natives, #objects, #guides, #draft { position: absolute; inset: 0; }
 #covers, #natives, #objects, #guides, #draft { pointer-events: none; }
@@ -313,8 +320,8 @@ button:disabled { cursor: not-allowed; opacity: 0.45; }
 }
 body[data-tool="select"] .native-run:hover,
 .native-run.selected {
-  outline: calc(1.5px / var(--z)) dashed var(--accent);
-  background: rgba(216, 90, 42, 0.08);
+  outline: calc(1px / var(--z)) solid var(--accent);
+  outline-offset: calc(1px / var(--z));
 }
 .native-run.selected { cursor: grabbing; }
 body:not([data-tool="select"]) .native-run { pointer-events: none; }

@@ -31,9 +31,14 @@
   const bitmapCache = new Map();
   const imageCache = new Map();
   let session = null;
+  let lastDown = { key: "", t: 0 };
+  let openedEditAt = 0;
   let spaceDown = false;
   let propsPushed = false;
   let measureCtx = null;
+  let viewTask = null;
+  let viewPaintGen = 0;
+  let renderQueue = Promise.resolve();
 
   const pageEl = () => $("#page");
   const viewportEl = () => $("#viewport");
@@ -188,10 +193,23 @@
   }
 
   function clearBitmaps() {
+    viewPaintGen += 1;
+    if (viewTask) {
+      try { viewTask.cancel(); } catch (err) { /* ignore */ }
+      viewTask = null;
+    }
+    const canvas = $("#pageBg");
+    if (canvas) canvas.dataset.view = "";
     for (const rec of bitmapCache.values()) {
       if (rec.url) URL.revokeObjectURL(rec.url);
     }
     bitmapCache.clear();
+  }
+
+  function enqueueRender(job) {
+    const run = renderQueue.then(job, job);
+    renderQueue = run.then(() => {}, () => {});
+    return run;
   }
 
   function blankPage(w, h) {
@@ -243,6 +261,7 @@ function setZoom(next, clientX, clientY) {
   vp.scrollLeft += rect2.left + px * next - ax;
   vp.scrollTop += rect2.top + py * next - ay;
   updateZoomUi();
+  paintView();
 }
 
   function updateZoomUi() {
@@ -260,25 +279,33 @@ function setZoom(next, clientX, clientY) {
     state.zoom = clamp(z, 0.1, 3);
     layoutWorld();
     updateZoomUi();
+    paintView();
   }
 
   function layoutWorld() {
     const page = currentPage();
     if (!page) return;
+    const z = state.zoom;
     const world = $("#world");
-    world.style.width = page.width * state.zoom + "px";
-    world.style.height = page.height * state.zoom + "px";
+    world.style.width = page.width * z + "px";
+    world.style.height = page.height * z + "px";
     const el = pageEl();
-    el.style.width = page.width + "px";
-    el.style.height = page.height + "px";
-    el.style.transform = `scale(${state.zoom})`;
-    el.style.setProperty("--z", String(state.zoom));
+    el.style.width = page.width * z + "px";
+    el.style.height = page.height * z + "px";
+    el.style.transform = "none";
+    el.style.setProperty("--z", String(z));
+    const overlay = $("#overlay");
+    if (!overlay) return;
+    overlay.style.width = page.width + "px";
+    overlay.style.height = page.height + "px";
+    overlay.style.transform = `scale(${z})`;
+    overlay.style.setProperty("--z", String(z));
   }
 
   function renderStatus(extra) {
     const page = currentPage();
     const hints = {
-      select: "文字をクリックして選択。ドラッグで移動、ダブルクリックで編集",
+      select: "文字はドラッグで字形のまま移動。ダブルクリックで書き換え",
       text: "ドラッグしてテキスト枠を作る。クリックだけでも置けます",
       rect: "ドラッグして四角を描く",
       ellipse: "ドラッグして楕円を描く",
@@ -289,6 +316,13 @@ function setZoom(next, clientX, clientY) {
       ? `${Math.round(page.width)} × ${Math.round(page.height)} pt　　${state.pageIndex + 1} / ${state.pages.length}`
       : "";
     $("#status").innerHTML = `<span>${esc(extra || hints[state.tool] || "")}</span><span>${esc(right)}</span>`;
+  }
+
+  function repeatedDown(key) {
+    const now = performance.now();
+    const again = lastDown.key === key && now - lastDown.t < 450;
+    lastDown = { key, t: now };
+    return again;
   }
 
   function eventToPage(e) {
@@ -324,23 +358,26 @@ function setZoom(next, clientX, clientY) {
     const key = page.bg.pageNumber;
     let rec = bitmapCache.get(key);
     if (!rec) {
-      const pdfPage = await state.pdfJs.getPage(key);
-      const scale = state.renderScale || 2;
-      const viewport = pdfPage.getViewport({ scale });
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.ceil(viewport.width);
-      canvas.height = Math.ceil(viewport.height);
-      const ctx = canvas.getContext("2d", { alpha: false, willReadFrequently: true });
-      ctx.fillStyle = "#ffffff";
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      await pdfPage.render({ canvasContext: ctx, viewport }).promise;
-      const blob = await new Promise((res) => canvas.toBlob(res, "image/png"));
-      const url = URL.createObjectURL(blob);
-      const img = await loadImage(url);
-      rec = { url, img, canvas, scale };
-      bitmapCache.set(key, rec);
+      await enqueueRender(async () => {
+        if (bitmapCache.has(key) || !state.pdfJs) return;
+        const pdfPage = await state.pdfJs.getPage(key);
+        const scale = state.renderScale || 2;
+        const viewport = pdfPage.getViewport({ scale });
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.ceil(viewport.width);
+        canvas.height = Math.ceil(viewport.height);
+        const ctx = canvas.getContext("2d", { alpha: false, willReadFrequently: true });
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        await pdfPage.render({ canvasContext: ctx, viewport }).promise;
+        const blob = await new Promise((res) => canvas.toBlob(res, "image/png"));
+        const url = URL.createObjectURL(blob);
+        const img = await loadImage(url);
+        bitmapCache.set(key, { url, img, canvas, scale });
+      });
+      rec = bitmapCache.get(key) || null;
     }
-    if (!page.colored && rec.canvas) {
+    if (rec && !page.colored && rec.canvas) {
       colorizePage(page, rec.canvas, rec.scale);
       page.colored = true;
     }
@@ -642,7 +679,7 @@ async function openPdf(buffer, name, opts) {
       }
       state.pdfBytes = buffer.slice(0);
       state.pdfJs = pdf;
-      state.renderScale = pdf.numPages > 40 ? 1.35 : 2;
+      state.renderScale = pdf.numPages > 40 ? 1.5 : pdf.numPages > 20 ? 2 : 3;
       const pages = [];
       for (let i = 1; i <= pdf.numPages; i++) {
         if (gen !== state.loadGen) return;
@@ -789,7 +826,7 @@ async function openSample() {
     const notes = [
       "Each line can move on its own.",
       "Unedited text stays as real PDF text.",
-      "Moved text is redrawn to match the screen.",
+      "Moved text keeps its original shapes.",
       "Add a page when the slide is full.",
     ];
     notes.forEach((line, i) => {
@@ -841,21 +878,75 @@ async function openSample() {
 
   function syncBackground() {
     const page = currentPage();
-    const img = $("#pageBg");
-    if (!page) return;
-    pageEl().style.background = page.bg.type === "blank" ? page.bg.color : "#ffffff";
-    if (page.bg.type === "pdf") {
-      const rec = bitmapCache.get(page.bg.pageNumber);
-      if (rec) {
-        img.hidden = false;
-        img.src = rec.url;
-      } else {
-        img.hidden = true;
-      }
-    } else {
-      img.hidden = true;
-      img.removeAttribute("src");
+    const canvas = $("#pageBg");
+    if (!page || !canvas) return;
+    if (page.bg.type === "blank") {
+      canvas.hidden = true;
+      canvas.dataset.view = "";
+      pageEl().style.background = page.bg.color || "#fffdf8";
+      return;
     }
+    canvas.hidden = false;
+    pageEl().style.background = "#ffffff";
+    paintView();
+  }
+
+  function paintView() {
+    const page = currentPage();
+    const canvas = $("#pageBg");
+    if (!page || page.bg.type !== "pdf" || !state.pdfJs || !canvas) return Promise.resolve();
+    const token = ++viewPaintGen;
+    if (viewTask) {
+      try { viewTask.cancel(); } catch (err) { /* ignore */ }
+      viewTask = null;
+      canvas.dataset.view = "";
+    }
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const scale = clamp(state.zoom * dpr, 0.5, 4);
+    const pageNumber = page.bg.pageNumber;
+    const sigBase = pageNumber + "@" + scale.toFixed(4);
+    if (canvas.dataset.view === sigBase) return Promise.resolve();
+    return enqueueRender(async () => {
+      if (token !== viewPaintGen || !state.pdfJs) return;
+      const current = currentPage();
+      if (!current || current.bg.type !== "pdf" || current.bg.pageNumber !== pageNumber) return;
+      if (canvas.dataset.view === sigBase) return;
+      let pdfPage;
+      try {
+        pdfPage = await state.pdfJs.getPage(pageNumber);
+      } catch (err) {
+        console.error(err);
+        return;
+      }
+      if (token !== viewPaintGen) return;
+      const view = pdfPage.getViewport({ scale });
+      const w = Math.max(1, Math.ceil(view.width));
+      const h = Math.max(1, Math.ceil(view.height));
+      const resized = canvas.width !== w || canvas.height !== h;
+      if (resized) {
+        canvas.width = w;
+        canvas.height = h;
+      }
+      const ctx = canvas.getContext("2d", { alpha: false });
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      if (resized) {
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, w, h);
+      }
+      canvas.dataset.view = "";
+      try {
+        const task = pdfPage.render({ canvasContext: ctx, viewport: view });
+        viewTask = task;
+        await task.promise;
+        if (token === viewPaintGen) canvas.dataset.view = sigBase;
+      } catch (err) {
+        if (err && err.name === "RenderingCancelledException") return;
+        console.error(err);
+      } finally {
+        if (token === viewPaintGen) viewTask = null;
+      }
+    });
   }
 
   function renderCovers() {
@@ -915,6 +1006,7 @@ async function openSample() {
     el.className = "obj";
     el.dataset.obj = obj.id;
     el.dataset.type = obj.type;
+    if (obj.type === "image" && obj.native) el.dataset.preserve = "1";
     el.appendChild(buildVisual(obj));
     el.insertAdjacentHTML("beforeend", handlesMarkup(obj, handlesOn));
     placeObject(obj, el);
@@ -1240,7 +1332,7 @@ async function openSample() {
         <h2>ページ上の文字</h2>
         <div class="field"><label>内容</label><textarea readonly>${esc(run.text)}</textarea></div>
         <div class="field"><label>検出したサイズ</label><input type="text" readonly value="${esc(Math.round(run.fontSize * 10) / 10)} pt"></div>
-        <p class="note">ドラッグすると編集できる文字になり、元の位置は下地の色で隠れます。まだ動かしていない文字は、書き出し時も元のPDFの文字のままです。</p>
+        <p class="note">ドラッグや矢印キーでは、字形を保ったまま移動します。ダブルクリックか「編集する」で書き換えると、書体が置き換わります。まだ動かしていない文字は、書き出し時も元のPDFの文字のままです。</p>
         <button type="button" class="primary" data-action="edit-native">編集する</button>
         <button type="button" class="text-btn danger" data-action="delete-native">この文字を消す</button>`;
       return;
@@ -1271,10 +1363,10 @@ async function openSample() {
       <h2>ページ ${state.pageIndex + 1}</h2>
       <p class="note">${Math.round(page.width)} × ${Math.round(page.height)} pt　拾える文字 ${page.textRuns.length} 行</p>
       ${bg}
-      <button type="button" class="text-btn" data-action="lift-all">このページの文字をすべて起こす</button>
+      <button type="button" class="text-btn" data-action="lift-all">このページの文字を編集用テキストに置き換える</button>
       <button type="button" class="text-btn" data-action="duplicate-page">ページを複製</button>
       <button type="button" class="text-btn danger" data-action="delete-page">ページを削除</button>
-      <p class="note">文字の上にポインタを置くと、動かせる行がわかります。スキャンPDFのように文字情報がないページは、上から書き足すだけになります。</p>`;
+      <p class="note">文字の上にポインタを置くと、動かせる行がわかります。移動しても字形は変わりません。スキャンPDFのように文字情報がないページは、上から書き足すだけになります。</p>`;
   }
 
   function alignButtons() {
@@ -1319,6 +1411,14 @@ async function openSample() {
         body += `<button type="button" class="text-btn" data-action="restore-native">元の文字に戻す</button>`;
       }
     }
+    if (obj.type === "image" && obj.native) {
+      body += `<p class="note">元の字形のまま動かしています。書き換えると書体が置き換わります。</p>`;
+      if (obj.coverIds && obj.coverIds.length) {
+        body += `<div class="field"><label>動かした跡の下地</label><input class="swatch" type="color" data-field="coverColor" value="${esc(obj.coverColor || "#ffffff")}"></div>`;
+      }
+      body += `<button type="button" class="text-btn" data-action="rewrite-native">書き換える</button>`;
+      body += `<button type="button" class="text-btn" data-action="restore-native">元の位置に戻す</button>`;
+    }
     if (obj.type === "rect" || obj.type === "ellipse") {
       body += colorRow("塗り", "fill", obj.fill);
       body += colorRow("線", "stroke", obj.stroke);
@@ -1339,7 +1439,13 @@ async function openSample() {
       <button type="button" class="text-btn" data-action="backward">背面へ</button>
       <button type="button" class="text-btn" data-action="forward">前面へ</button>
     </div>`;
-    const titles = { text: "テキスト", rect: "四角", ellipse: "楕円", line: "線", image: "画像" };
+    const titles = {
+      text: "テキスト",
+      rect: "四角",
+      ellipse: "楕円",
+      line: "線",
+      image: obj.native ? "元の文字" : "画像",
+    };
     return `<h2>${titles[obj.type] || "オブジェクト"}</h2>${body}`;
   }
 
@@ -1420,44 +1526,142 @@ function colorRow(label, field, value) {
     return ids;
   }
 
+  function nativeSnapshot(run) {
+    return {
+      text: run.text,
+      fontSize: run.fontSize,
+      color: run.color,
+      bg: run.bg,
+      x: run.x, y: run.y, w: run.w, h: run.h,
+      items: run.items,
+    };
+  }
+
+  function textFromNative(native, coverIds, coverColor) {
+    const fontSize = clamp(Math.round(native.fontSize * 10) / 10, 6, 320);
+    const measured = measureWidth(native.text, fontSize, false);
+    const halfLeading = fontSize * (LINE_HEIGHT - 1) / 2;
+    return {
+      id: uid(),
+      type: "text",
+      x: native.x - TEXT_PAD_X,
+      y: native.y - TEXT_PAD_Y - halfLeading,
+      w: Math.max(24, native.w + TEXT_PAD_X * 2, measured + TEXT_PAD_X * 2 + 2),
+      h: Math.max(native.h + TEXT_PAD_Y * 2, fontSize * LINE_HEIGHT + TEXT_PAD_Y * 2 + 1),
+      text: native.text,
+      fontSize,
+      color: native.color || "#1c1915",
+      bold: false,
+      align: "left",
+      opacity: 1,
+      coverIds,
+      coverColor: coverColor || native.bg || "#ffffff",
+      native,
+    };
+  }
+
+  function colorDist(r, g, b, bg) {
+    const dr = r - bg.r;
+    const dg = g - bg.g;
+    const db = b - bg.b;
+    return Math.sqrt(dr * dr + dg * dg + db * db);
+  }
+
+  function spriteFromRun(page, run) {
+    const rec = bitmapCache.get(page.bg.pageNumber);
+    if (!rec || !rec.canvas) return null;
+    const scale = rec.scale;
+    const pad = Math.max(0.5, Math.min(2, run.fontSize * 0.06));
+    const x0 = Math.max(0, run.x - pad);
+    const y0 = Math.max(0, run.y - pad);
+    const x1 = Math.min(page.width, run.x + run.w + pad);
+    const y1 = Math.min(page.height, run.y + run.h + pad);
+    if (x1 - x0 < 0.5 || y1 - y0 < 0.5) return null;
+    const sx = Math.max(0, Math.floor(x0 * scale));
+    const sy = Math.max(0, Math.floor(y0 * scale));
+    const sw = Math.max(1, Math.min(rec.canvas.width - sx, Math.ceil((x1 - x0) * scale)));
+    const sh = Math.max(1, Math.min(rec.canvas.height - sy, Math.ceil((y1 - y0) * scale)));
+    const canvas = document.createElement("canvas");
+    canvas.width = sw;
+    canvas.height = sh;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(rec.canvas, sx, sy, sw, sh, 0, 0, sw, sh);
+    const image = ctx.getImageData(0, 0, sw, sh);
+    const data = image.data;
+    const bg = hexRgb(run.bg || "#ffffff");
+    const fg = hexRgb(run.color || "#1c1915");
+    const bgLuma = 0.2126 * bg.r + 0.7152 * bg.g + 0.0722 * bg.b;
+    const fgLuma = 0.2126 * fg.r + 0.7152 * fg.g + 0.0722 * fg.b;
+    const lightOnDark = fgLuma > bgLuma + 40;
+    const probes = [
+      0,
+      Math.max(0, sw - 1) * 4,
+      Math.max(0, sh - 1) * sw * 4,
+      (Math.max(0, sh - 1) * sw + Math.max(0, sw - 1)) * 4,
+    ];
+    let varied = false;
+    for (const i of probes) {
+      if (i + 2 >= data.length) continue;
+      if (colorDist(data[i], data[i + 1], data[i + 2], bg) > 42) {
+        varied = true;
+        break;
+      }
+    }
+    if (!varied && !lightOnDark) {
+      for (let i = 0; i < data.length; i += 4) {
+        const d = colorDist(data[i], data[i + 1], data[i + 2], bg);
+        if (d <= 16) data[i + 3] = 0;
+        else if (d < 52) data[i + 3] = Math.round(((d - 16) / 36) * 255);
+        else data[i + 3] = 255;
+      }
+      ctx.putImageData(image, 0, 0);
+    }
+    return {
+      x: sx / scale,
+      y: sy / scale,
+      w: sw / scale,
+      h: sh / scale,
+      src: canvas.toDataURL("image/png"),
+    };
+  }
+
   function liftRun(page, runId) {
     const index = page.textRuns.findIndex((r) => r.id === runId);
     if (index < 0) return null;
     const run = page.textRuns[index];
     page.textRuns.splice(index, 1);
     const coverIds = addCoversForRun(page, run);
-    const fontSize = clamp(Math.round(run.fontSize * 10) / 10, 6, 320);
-    const measured = measureWidth(run.text, fontSize, false);
-    const halfLeading = fontSize * (LINE_HEIGHT - 1) / 2;
-    const obj = {
-      id: uid(),
-      type: "text",
-      x: run.x - TEXT_PAD_X,
-      y: run.y - TEXT_PAD_Y - halfLeading,
-      w: Math.max(24, run.w + TEXT_PAD_X * 2, measured + TEXT_PAD_X * 2 + 2),
-      h: Math.max(run.h + TEXT_PAD_Y * 2, fontSize * LINE_HEIGHT + TEXT_PAD_Y * 2 + 1),
-      text: run.text,
-      fontSize,
-      color: run.color || "#1c1915",
-      bold: false,
-      align: "left",
-      opacity: 1,
-      coverIds,
-      coverColor: run.bg || "#ffffff",
-      native: {
-        text: run.text,
-        fontSize: run.fontSize,
-        color: run.color,
-        bg: run.bg,
-        x: run.x, y: run.y, w: run.w, h: run.h,
-        items: run.items,
-      },
-    };
+    const obj = textFromNative(nativeSnapshot(run), coverIds, run.bg || "#ffffff");
     page.objects.push(obj);
     if (!state.hintedLift) {
       state.hintedLift = true;
-      toast("文字を編集できるようにしました。書体は Noto Sans JP に置き換わります。");
+      toast("書き換えのため、書体は Noto Sans JP に置き換わります。");
     }
+    return obj;
+  }
+
+  function detachRun(page, runId) {
+    const index = page.textRuns.findIndex((r) => r.id === runId);
+    if (index < 0) return null;
+    const run = page.textRuns[index];
+    const sprite = spriteFromRun(page, run);
+    if (!sprite) return liftRun(page, runId);
+    page.textRuns.splice(index, 1);
+    const obj = {
+      id: uid(),
+      type: "image",
+      x: sprite.x,
+      y: sprite.y,
+      w: sprite.w,
+      h: sprite.h,
+      src: sprite.src,
+      opacity: 1,
+      coverIds: addCoversForRun(page, run),
+      coverColor: run.bg || "#ffffff",
+      native: nativeSnapshot(run),
+    };
+    page.objects.push(obj);
+    cacheImage(obj.src);
     return obj;
   }
 
@@ -1865,18 +2069,22 @@ function colorRow(label, field, value) {
       if (handle.includes("n")) y -= minH - h;
       h = minH;
     }
-    if (orig.type === "image" && handle.length === 2) {
+    if (orig.type === "image" && (handle.length === 2 || orig.native)) {
       const aspect = orig.w / orig.h || 1;
       let iw = w;
       let ih = h;
-      if (iw / ih > aspect) iw = ih * aspect;
+      if (handle === "e" || handle === "w") ih = iw / aspect;
+      else if (handle === "n" || handle === "s") iw = ih * aspect;
+      else if (iw / ih > aspect) iw = ih * aspect;
       else ih = iw / aspect;
       const right = orig.x + orig.w;
       const bottom = orig.y + orig.h;
-      if (handle === "se") return { x: orig.x, y: orig.y, w: iw, h: ih };
-      if (handle === "nw") return { x: right - iw, y: bottom - ih, w: iw, h: ih };
-      if (handle === "ne") return { x: orig.x, y: bottom - ih, w: iw, h: ih };
-      if (handle === "sw") return { x: right - iw, y: orig.y, w: iw, h: ih };
+      return {
+        x: handle.includes("w") ? right - iw : orig.x,
+        y: handle.includes("n") ? bottom - ih : orig.y,
+        w: iw,
+        h: ih,
+      };
     }
     const next = { x, y, w, h };
     if (orig.type === "text" && handle.length === 2) {
@@ -1953,6 +2161,13 @@ function colorRow(label, field, value) {
     if (objEl) {
       e.preventDefault();
       const id = objEl.dataset.obj;
+      const hit = getObject(id);
+      if (hit?.type === "text" && !e.shiftKey && repeatedDown("obj:" + id)) {
+        selectObjects([id]);
+        openedEditAt = performance.now();
+        beginEdit(id);
+        return;
+      }
       let ids;
       if (e.shiftKey && state.selection?.kind === "object") {
         ids = state.selection.ids.slice();
@@ -1983,7 +2198,21 @@ function colorRow(label, field, value) {
     const runEl = e.target.closest("[data-run]");
     if (runEl) {
       e.preventDefault();
-      selectNative(runEl.dataset.run);
+      const runId = runEl.dataset.run;
+      if (repeatedDown("run:" + runId)) {
+        pushHistory();
+        const obj = liftRun(page, runId);
+        if (!obj) return;
+        selectObjects([obj.id]);
+        renderCovers();
+        renderNatives();
+        renderObjects();
+        openedEditAt = performance.now();
+        beginEdit(obj.id);
+        scheduleThumb();
+        return;
+      }
+      selectNative(runId);
       session = {
         mode: "move-native",
         runId: runEl.dataset.run,
@@ -2017,7 +2246,8 @@ function colorRow(label, field, value) {
       if (session.mode === "move-native") {
         if (Math.hypot(dx0, dy0) < 3) return;
         pushHistory();
-        const obj = liftRun(page, session.runId);
+        const obj = detachRun(page, session.runId);
+        if (!obj) return;
         session.mode = "move";
         session.hist = true;
         session.ids = new Set([obj.id]);
@@ -2173,6 +2403,7 @@ function colorRow(label, field, value) {
 
   function onDoubleClick(e) {
     if (state.tool !== "select") return;
+    if (performance.now() - openedEditAt < 500) return;
     const runEl = e.target.closest("[data-run]");
     if (runEl) {
       e.preventDefault();
@@ -2200,7 +2431,7 @@ function colorRow(label, field, value) {
     if (!page) return;
     if (state.selection?.kind === "native") {
       if (!repeat) pushHistory();
-      const obj = liftRun(page, state.selection.runId);
+      const obj = detachRun(page, state.selection.runId);
       if (!obj) return;
       moveObjectBy(obj, dx, dy);
       selectObjects([obj.id]);
@@ -2651,6 +2882,19 @@ function colorRow(label, field, value) {
         renderNatives();
         renderObjects();
         beginEdit(obj.id);
+        scheduleThumb();
+      } else if (action === "rewrite-native") {
+        const obj = selectedObjects()[0];
+        const page = currentPage();
+        if (!obj?.native || obj.type !== "image" || !page) return;
+        pushHistory();
+        const text = textFromNative(obj.native, obj.coverIds, obj.coverColor);
+        const idx = page.objects.findIndex((o) => o.id === obj.id);
+        if (idx >= 0) page.objects.splice(idx, 1, text);
+        else page.objects.push(text);
+        selectObjects([text.id]);
+        renderObjects();
+        beginEdit(text.id);
         scheduleThumb();
       } else if (action === "restore-native") {
         const obj = selectedObjects()[0];
